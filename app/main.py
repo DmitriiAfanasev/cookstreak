@@ -7,6 +7,7 @@ from .home.router import home_router
 from .users.router import users_router
 from .auth.router import auth_router
 from .menu.router import menu_router
+from .shopping.router import shopping_router
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +17,7 @@ app.include_router(home_router)
 app.include_router(users_router)
 app.include_router(auth_router)
 app.include_router(menu_router)
+app.include_router(shopping_router)
 
 
 @app.exception_handler(Exception)

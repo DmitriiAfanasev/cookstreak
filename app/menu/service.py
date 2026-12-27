@@ -11,6 +11,7 @@ from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from ..db.mongodb import foods, menus
 from .rules import normalize, recipe_text, resolve_profile
+from .streak import compute_streak
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +20,8 @@ MEALS_PER_DAY = 1                         # одно блюдо в день; п�
 REQUIRED_RECIPES = len(DAYS) * MEALS_PER_DAY
 
 RECIPE_FIELDS = {"title": 1, "meal_type": 1, "servings": 1, "intro": 1, "ingredients": 1,
-                 "instructions": 1, "tips": 1, "source": 1}
+                 "instructions": 1, "tips": 1, "source": 1, "image": 1, "time_minutes": 1,
+                 "difficulty": 1, "tags": 1}
 
 try:
     menus.create_index([("user_id", 1), ("year", 1), ("week", 1)], unique=True)
@@ -31,6 +33,14 @@ class NotEnoughRecipesError(Exception):
     def __init__(self, found: int, required: int):
         self.found, self.required = found, required
         super().__init__(f"Only {found} suitable recipes found, {required} required")
+
+
+class RecipeNotFoundInMenuError(Exception):
+    """day_of_week/recipe_id не соответствуют ничему в меню этой недели."""
+
+
+class AlreadyCookedError(Exception):
+    """Этот рецепт дня уже отмечен приготовленным — повторно отметить нельзя."""
 
 
 # ---------- Текущая неделя ----------
@@ -77,6 +87,15 @@ def _snapshot(recipe: dict) -> dict:
         "instructions": [s for s in (recipe.get("instructions") or []) if isinstance(s, str)],
         "tips": [t for t in (recipe.get("tips") or []) if isinstance(t, str)],
         "source": recipe.get("source"),
+        "image": recipe.get("image"),
+        "time_minutes": recipe.get("time_minutes"),
+        "difficulty": recipe.get("difficulty"),
+        "tags": [t for t in (recipe.get("tags") or []) if isinstance(t, str)],
+        # Статус готовки живёт в самом меню (не в каталоге рецептов), выставляется
+        # только через record_cooked() ниже — здесь всегда дефолт "ещё не готовили".
+        "cooked": False,
+        "rating": None,
+        "cooked_at": None,
     }
 
 
@@ -143,7 +162,9 @@ def get_or_create_current_menu(user: dict) -> dict:
     menu = build_menu(user, year, week, monday)
 
     if existing:
-        # Профиль изменился: старое меню могло содержать то, что теперь запрещено -> заменяем
+        # Профиль изменился: старое меню могло содержать то, что теперь запрещено -> заменяем.
+        # NB: это стирает отметки "приготовлено" за уже прошедшие дни этой недели —
+        # для MVP (редкая смена диеты/аллергий посреди недели) оставляем как есть.
         menus.replace_one({"_id": existing["_id"]}, menu)
         menu["_id"] = existing["_id"]
         return menu
@@ -155,3 +176,44 @@ def get_or_create_current_menu(user: dict) -> dict:
     except DuplicateKeyError:
         # Два одновременных запроса: второй отдаёт меню, которое создал первый
         return menus.find_one(key)
+
+
+# ---------- Отметка "я приготовил" ----------
+
+def record_cooked(user: dict, menu: dict, day_of_week: str, recipe_id: str, rating: int) -> tuple[dict, dict]:
+    """Помечает рецепт дня приготовленным и считает новый стрик пользователя.
+
+    Ничего не пишет в Mongo сама — только меняет переданный `menu` на месте и
+    возвращает (этот же menu, patch для users.update_one). Запись — забота роутера,
+    так эту функцию можно проверить тестом без реальной базы.
+    """
+    day = next((d for d in menu["days"] if d["day_of_week"] == day_of_week), None)
+    if day is None:
+        raise RecipeNotFoundInMenuError(f"No such day in this week's menu: {day_of_week}")
+
+    recipe = next((r for r in day["recipes"] if r["recipe_id"] == recipe_id), None)
+    if recipe is None:
+        raise RecipeNotFoundInMenuError(f"Recipe {recipe_id} is not scheduled for {day_of_week}")
+
+    if recipe.get("cooked"):
+        raise AlreadyCookedError()
+
+    cook_date = user_today(user)
+    new_current, new_longest = compute_streak(
+        user.get("last_activity_date"),
+        user.get("current_streak") or 0,
+        user.get("longest_streak") or 0,
+        cook_date,
+    )
+
+    recipe["cooked"] = True
+    recipe["rating"] = rating
+    recipe["cooked_at"] = datetime.now(timezone.utc)
+
+    user_patch = {
+        "current_streak": new_current,
+        "longest_streak": new_longest,
+        "last_activity_date": cook_date.isoformat(),
+        "total_cooked_count": (user.get("total_cooked_count") or 0) + 1,
+    }
+    return menu, user_patch
