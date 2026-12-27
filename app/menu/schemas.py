@@ -1,7 +1,7 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, List, Optional, Union
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, conint
 
 PyObjectId = Annotated[str, BeforeValidator(str)]
 
@@ -25,6 +25,16 @@ class MenuRecipe(BaseModel):
     instructions: List[str] = Field(default_factory=list)
     tips: List[str] = Field(default_factory=list)
     source: Optional[str] = None
+    # Карточка рецепта во фронте — те же поля, что и в recipes.schemas.Recipe.
+    image: Optional[str] = None
+    time_minutes: Optional[int] = None
+    difficulty: Optional[str] = None
+    tags: List[str] = Field(default_factory=list)
+    # Отметка "я приготовил это": пишется эндпоинтом /menu/current-week/days/{day}/cook,
+    # больше нигде не меняется.
+    cooked: bool = False
+    rating: Optional[int] = None
+    cooked_at: Optional[datetime] = None
 
     model_config = ConfigDict(extra="ignore")
 
@@ -47,3 +57,8 @@ class WeeklyMenu(BaseModel):
     generated_at: str
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+
+class CookRequest(BaseModel):
+    recipe_id: str
+    rating: conint(ge=1, le=5)

@@ -24,6 +24,13 @@ class Recipe(BaseModel):
     ingredients : List[Ingredient]
     instructions : List[str]
     source : str
+    # Карточка рецепта во фронте (см. v0-макет): ни одно из этих полей пока не
+    # заполняется админ-пайплайном, поэтому все с дефолтами, чтобы старые
+    # документы в Mongo (без них) продолжали валидироваться как раньше.
+    image : Optional[str] = None
+    time_minutes : Optional[int] = None
+    difficulty : Optional[str] = None
+    tags : List[str] = Field(default_factory=list)
     model_config = ConfigDict(populate_by_name=True)
 
 class CollectionRecipes(BaseModel):
